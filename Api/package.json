@@ -8,6 +8,7 @@
     "start": "node src/Server.ts",
     "create-admin": "node --env-file-if-exists=.env src/Scripts/CreateAdmin.ts",
     "verify": "node src/Scripts/Verify.ts",
+    "fix-dates": "node --env-file-if-exists=.env src/Scripts/FixDates.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -246,6 +246,8 @@ cd Web && node src/lib/i18n.check.ts          # language order: user → browser
 | `DEFAULT_ROOT_DIR` | `./cloud` | default root for files (the admin can change it) |
 | `WEB_DIR` | — | static export of the web app; without it only the API runs |
 | `FFMPEG_PATH` | `ffmpeg` | path to ffmpeg |
+| `COVER_LOOKUP` | `1` | `0` = don't look up missing album covers online (Deezer, iTunes by title and artist) |
+| `PHOTO_TIME_ZONE` | `Europe/Prague` | time zone for photo dates without one in EXIF |
 
 ## Not there yet
 

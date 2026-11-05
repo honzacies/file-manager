@@ -17,6 +17,7 @@ interface Details {
   folders: number;
   modified: number;
   created: number;
+  taken: number | null;
   owner: Person | null;
   sharedWith: { username: string; canWrite: boolean }[];
   links: number;
@@ -96,8 +97,9 @@ export function DetailsDialog({
               <PersonLabel person={details.owner} />
             </Row>
           )}
+          {details.taken !== null && <Row label={t("Taken", "Pořízeno")}>{FormatDate(details.taken)}</Row>}
           <Row label={t("Modified", "Změněno")}>{FormatDate(details.modified)}</Row>
-          <Row label={t("Created", "Vytvořeno")}>{FormatDate(details.created)}</Row>
+          <Row label={t("Added", "Přidáno")}>{FormatDate(details.created)}</Row>
           {(details.sharedWith.length > 0 || details.links > 0) && (
             <Row label={t("Shared", "Sdíleno")}>
               {details.sharedWith.map((person) => `${person.username} (${person.canWrite ? t("can edit", "upravuje") : t("can view", "zobrazí")})`).join(", ")}

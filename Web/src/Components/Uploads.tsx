@@ -71,7 +71,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       const jobs = files.map((request) => ({
         id: nextId.current++,
         request,
-        url: `/api/files/upload${Query({ path: target.path, all: target.all, share: target.share, relative: request.relative })}`,
+        url: `/api/files/upload${Query({ path: target.path, all: target.all, share: target.share, relative: request.relative, modified: request.file.lastModified || undefined })}`,
       }));
       queue.current.push(...jobs);
       setItems((list) => [

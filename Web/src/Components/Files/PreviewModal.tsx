@@ -4,6 +4,7 @@ import { Button, Modal, Spinner } from "@heroui/react";
 import { useEffect, useState } from "react";
 import { type Entry, FormatBytes, KindOf } from "@/lib/format";
 import { FileIcon } from "../FileIcon";
+import { ZoomableImage } from "./ZoomableImage";
 import { usePlayer } from "../Player";
 import { Icon } from "../Icon";
 import { t } from "@/lib/i18n";
@@ -46,6 +47,9 @@ export function PreviewModal({
 }) {
   const entry = index === null ? null : entries[index];
   const player = usePlayer();
+  // přiblížená fotka: šipky a tlačítka předchozí/další by překážely posouvání
+  const [zoomed, setZoomed] = useState(false);
+  useEffect(() => setZoomed(false), [index]);
 
   // Hudba nemá náhled — spustí globální přehrávač (hraje dál i po zavření) s celou složkou jako frontou.
   useEffect(() => {
@@ -63,12 +67,13 @@ export function PreviewModal({
   useEffect(() => {
     if (index === null) return;
     const OnKey = (event: KeyboardEvent) => {
+      if (zoomed) return;
       if (event.key === "ArrowLeft" && index > 0) onIndexChange(index - 1);
       if (event.key === "ArrowRight" && index < entries.length - 1) onIndexChange(index + 1);
     };
     window.addEventListener("keydown", OnKey);
     return () => window.removeEventListener("keydown", OnKey);
-  }, [index, entries, onIndexChange]);
+  }, [index, entries, onIndexChange, zoomed]);
 
   if (!entry || index === null || KindOf(entry) === "audio") return null;
   const kind = KindOf(entry);
@@ -103,7 +108,7 @@ export function PreviewModal({
           </header>
 
           <div className="relative flex min-h-0 flex-1 items-center justify-center px-4 pb-4 sm:px-16">
-            {kind === "image" && <img src={inlineUrl} alt={entry.name} className="max-h-full max-w-full object-contain" />}
+            {kind === "image" && <ZoomableImage key={inlineUrl} src={inlineUrl} alt={entry.name} onZoomChange={setZoomed} />}
             {kind === "video" && (
               // biome-ignore lint/a11y/useMediaCaption: uživatelská videa titulky nemají
               <video key={inlineUrl} src={inlineUrl} controls autoPlay className="max-h-full max-w-full" />
@@ -115,7 +120,7 @@ export function PreviewModal({
               </div>
             )}
 
-            {index > 0 && (
+            {!zoomed && index > 0 && (
               <Button
                 isIconOnly
                 aria-label={t("Previous file", "Předchozí soubor")}
@@ -125,7 +130,7 @@ export function PreviewModal({
                 <Icon name="chevron_left" className="text-[26px]" />
               </Button>
             )}
-            {index < entries.length - 1 && (
+            {!zoomed && index < entries.length - 1 && (
               <Button
                 isIconOnly
                 aria-label={t("Next file", "Další soubor")}

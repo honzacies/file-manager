@@ -246,6 +246,8 @@ cd Web && node src/lib/i18n.check.ts          # pořadí jazyků: uživatel → 
 | `DEFAULT_ROOT_DIR` | `./cloud` | výchozí kořen souborů (admin ho může změnit) |
 | `WEB_DIR` | — | statický export webu; bez něj běží jen API |
 | `FFMPEG_PATH` | `ffmpeg` | cesta k ffmpeg |
+| `COVER_LOOKUP` | `1` | `0` = chybějící obaly hudby nehledat online (Deezer, iTunes podle názvu a interpreta) |
+| `PHOTO_TIME_ZONE` | `Europe/Prague` | časové pásmo pro data fotek, která ho v EXIFu nemají |
 
 ## Co zatím neumí
 

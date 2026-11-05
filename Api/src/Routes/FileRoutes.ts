@@ -42,6 +42,8 @@ const PathQuery = {
     // náhledy v mřížce se nezapisují do "Nedávné"
     thumb: { type: "boolean", default: false },
     relative: { type: "string", default: "" },
+    // čas poslední změny souboru u klienta (File.lastModified, ms) — nahraný soubor si ho ponechá
+    modified: { type: "number" },
     ...ScopeProps,
   },
 } as const;
@@ -51,6 +53,7 @@ interface PathQueryT extends ScopeT {
   inline: boolean;
   thumb: boolean;
   relative: string;
+  modified?: number;
 }
 
 const PathsBody = {
@@ -166,6 +169,10 @@ export async function FileRoutes(app: FastifyInstance) {
     } catch (error) {
       await fs.rm(temp, { force: true });
       throw error;
+    }
+    // Původní čas změny (jinak by soubor dostal čas nahrání). Nesmysly (0, budoucnost) se ignorují.
+    if (query.modified && query.modified > 0 && query.modified < Date.now() + 86_400_000) {
+      await fs.utimes(temp, new Date(), new Date(query.modified)).catch(() => {});
     }
     const final = await UniquePath(targetDir, parts[parts.length - 1]);
     await fs.rename(temp, final);

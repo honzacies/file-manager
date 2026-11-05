@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { CoverLookupEnabled, DownloadImage, FindCoverUrl } from "./Covers.ts";
 import { Env } from "./Env.ts";
 import { ExtensionOf } from "./Storage.ts";
 
@@ -36,6 +37,21 @@ function Args(kind: "image" | "video" | "audio", input: string, output: string, 
   // audio: jen vložený obrázek (attached_pic); bez něj ffmpeg selže → žádný náhled
   if (kind === "audio") return ["-v", "error", "-i", input, "-map", "0:v:0", "-vf", SCALE, "-an", ...out];
   return ["-v", "error", "-i", input, "-vf", SCALE, ...out];
+}
+
+// Obal z Deezeru/iTunes podle tagů (nebo názvu souboru) → WebP do `output`. "error" = síť selhala.
+async function OnlineCover(abs: string, output: string): Promise<boolean | "error"> {
+  const url = await FindCoverUrl(await LoadTags(abs, false), path.basename(abs));
+  if (url === null || url === "error") return url === "error" ? "error" : false;
+  const image = await DownloadImage(url);
+  if (!image) return "error";
+  const source = `${output}.src`;
+  try {
+    await fs.writeFile(source, image);
+    return await RunFfmpeg(["-v", "error", "-i", source, "-vf", SCALE, "-frames:v", "1", "-c:v", "libwebp", "-quality", "75", "-y", output]);
+  } finally {
+    await fs.rm(source, { force: true });
+  }
 }
 
 function RunFfmpeg(args: string[]) {
@@ -80,7 +96,8 @@ export async function GetThumb(abs: string): Promise<string | null> {
 
   const key = CacheKey(abs, stat);
   const file = path.join(THUMB_DIR, `${key}.webp`);
-  const none = path.join(THUMB_DIR, `${key}.none`); // značka "náhled nejde", ať se ffmpeg nepouští pořád dokola
+  // značka "náhled nejde", ať se ffmpeg nepouští pořád dokola; hudba má vlastní (starší značky jsou z doby před hledáním obalů online)
+  const none = path.join(THUMB_DIR, `${key}.${kind === "audio" ? "nocover" : "none"}`);
   if (existsSync(file)) {
     // čas přístupu pro úklid starých náhledů
     fs.utimes(file, new Date(), new Date()).catch(() => {});
@@ -98,6 +115,15 @@ export async function GetThumb(abs: string): Promise<string | null> {
     // Video: snímek z 5. sekundy (první bývá černý); krátké video ho nemá → znovu od začátku.
     let ok = (await RunFfmpeg(Args(kind, abs, temp, 5))) && (await Produced());
     if (!ok && kind === "video" && !ffmpegMissing) ok = (await RunFfmpeg(Args(kind, abs, temp, 0))) && (await Produced());
+    // Hudba bez vloženého obalu: dohledat online. Výpadek sítě = žádná značka, zkusí se příště znovu.
+    if (!ok && kind === "audio" && !ffmpegMissing && CoverLookupEnabled()) {
+      const found = await OnlineCover(abs, temp);
+      if (found === "error") {
+        await fs.rm(temp, { force: true });
+        return null;
+      }
+      ok = found && (await Produced());
+    }
     if (ok) {
       await fs.rename(temp, file);
       return file;
@@ -177,14 +203,17 @@ export function PickTags(json: string): Tags {
 }
 
 // Prázdný objekt = tagy nejsou (nebo nejde o hudbu). Výsledek se cachuje vedle náhledů, ffprobe běží jednou na verzi souboru.
-export async function GetTags(abs: string): Promise<Tags> {
+export const GetTags = (abs: string) => LoadTags(abs, true);
+
+// `slot` = čekat na volné místo pro ffprobe; uvnitř běžící úlohy náhledu už místo má (jinak by se zablokovala).
+async function LoadTags(abs: string, slot: boolean): Promise<Tags> {
   if (ThumbKind(path.basename(abs)) !== "audio") return {};
   const stat = await fs.stat(abs).catch(() => null);
   if (!stat?.isFile()) return {};
   const file = path.join(THUMB_DIR, `${CacheKey(abs, stat)}.tags2.json`);
   const cached = await fs.readFile(file, "utf8").catch(() => null);
   if (cached) return JSON.parse(cached) as Tags;
-  const out = await Slot(() => RunFfprobe(abs));
+  const out = slot ? await Slot(() => RunFfprobe(abs)) : await RunFfprobe(abs);
   // ffprobe chybí nebo selhal → necachovat, ať se to po doinstalování chytí samo
   if (out === null) return {};
   const tags = PickTags(out);

@@ -5,6 +5,7 @@ import { ZipFile } from "yazl";
 import { RequireUser, type SessionUser } from "../Auth.ts";
 import { Db } from "../Db.ts";
 import { PeopleByUsername } from "../People.ts";
+import { TakenAt } from "../Taken.ts";
 import {
   AssertQuota,
   AssertWritable,
@@ -185,7 +186,10 @@ export async function OrganizeRoutes(app: FastifyInstance) {
         files,
         folders,
         modified: stat.mtimeMs,
+        // kdy soubor vznikl na tomhle disku (= nahrání); Linux ho nedovolí nastavit
         created: stat.birthtimeMs || stat.ctimeMs,
+        // datum pořízení fotky/videa z jeho metadat, null = není
+        taken: isDir ? null : await TakenAt(abs),
         owner: PeopleByUsername([relToRoot.split("/")[0]])[relToRoot.split("/")[0]] ?? null,
         sharedWith,
         links,
