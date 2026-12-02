@@ -1,31 +1,35 @@
-// Datum pořízení fotky (EXIF DateTimeOriginal z JPEGu) a videa (creation_time z kontejneru přes ffprobe).
+// Datum pořízení fotky a videa. Zdroje od nejspolehlivějšího:
+//   1. EXIF JPEGu (vlastní čtečka), creation_time videa (ffprobe), u ostatních formátů (HEIC, PNG, RAW…) exiftool,
+//   2. datum v názvu souboru (IMG_20210815_183012.jpg, IMG-20210815-WA0001.jpg, Screenshot_2021-08-15-…, FB_IMG_1629045012345.jpg).
 // Na rozdíl od času změny souboru se nezmění kopírováním ani nahráním — z něj jde datum vždycky dohledat.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { ExtensionOf } from "./Storage.ts";
 
 // Fotky bez údaje o časovém pásmu (většina telefonů) se berou jako čas v tomhle pásmu.
 const TIME_ZONE = process.env.PHOTO_TIME_ZONE ?? "Europe/Prague";
 const FFPROBE = process.env.FFPROBE_PATH ?? "ffprobe";
+const EXIFTOOL = process.env.EXIFTOOL_PATH ?? "exiftool";
 // EXIF bývá v prvních desítkách kB; velké náhledy uvnitř APP1 se vejdou do 256 kB.
 const HEAD_BYTES = 256 * 1024;
+const MIN_DATE = Date.UTC(1990, 0, 1);
 
 const JPEG = new Set(["jpg", "jpeg", "jfif"]);
-const VIDEO = new Set(["mp4", "m4v", "mov", "3gp"]);
+const VIDEO = new Set(["mp4", "m4v", "mov", "3gp", "mkv", "webm"]);
+// ostatní fotky a videa: metadata čte exiftool (když je nainstalovaný), jinak aspoň datum z názvu
+const OTHER = new Set("png gif webp avif heic heif tif tiff bmp dng cr2 cr3 nef arw orf rw2 raf avi mts m2ts".split(" "));
 
-export const HasTakenDate = (name: string) => JPEG.has(ExtensionOf(name)) || VIDEO.has(ExtensionOf(name));
+export const HasTakenDate = (name: string) => {
+  const ext = ExtensionOf(name);
+  return JPEG.has(ext) || VIDEO.has(ext) || OTHER.has(ext);
+};
 
-// "2024:07:13 14:22:05" + volitelně "+02:00" → ms. Bez pásma = čas v TIME_ZONE.
-export function ExifToMs(text: string, offset?: string): number | null {
-  const m = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(text.trim());
-  if (!m) return null;
-  const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
-  if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const wall = Date.UTC(year, month - 1, day, hour, minute, second);
-  const o = offset && /^([+-])(\d{2}):(\d{2})$/.exec(offset.trim());
-  if (o) return wall - (o[1] === "-" ? -1 : 1) * (Number(o[2]) * 60 + Number(o[3])) * 60_000;
-  return wall - ZoneOffsetMs(wall);
+// Datum pořízení; dayOnly = známe jen den (z názvu souboru), čas je poledne.
+export interface Taken {
+  at: number;
+  dayOnly: boolean;
 }
 
 // O kolik je TIME_ZONE v daný okamžik napřed před UTC (letní/zimní čas).
@@ -34,6 +38,53 @@ function ZoneOffsetMs(utc: number) {
     .formatToParts(new Date(utc))
     .reduce<Record<string, number>>((all, part) => (part.type === "literal" ? all : { ...all, [part.type]: Number(part.value) }), {});
   return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) - Math.floor(utc / 1000) * 1000;
+}
+
+// Místní čas (v TIME_ZONE, nebo s daným posunem "+02:00" / "Z") → ms. Null u nesmyslného data.
+function WallToMs(year: number, month: number, day: number, hour: number, minute: number, second: number, offset?: string): number | null {
+  if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second);
+  // 31. 2. apod.
+  if (new Date(wall).getUTCDate() !== day) return null;
+  const zone = offset?.trim();
+  if (zone === "Z") return wall;
+  const o = zone && /^([+-])(\d{2}):?(\d{2})$/.exec(zone);
+  if (o) return wall - (o[1] === "-" ? -1 : 1) * (Number(o[2]) * 60 + Number(o[3])) * 60_000;
+  return wall - ZoneOffsetMs(wall);
+}
+
+// "2024:07:13 14:22:05" + volitelně "+02:00" (zvlášť nebo rovnou za časem) → ms. Bez pásma = čas v TIME_ZONE.
+export function ExifToMs(text: string, offset?: string): number | null {
+  const m = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?/.exec(text.trim());
+  if (!m) return null;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  return WallToMs(year, month, day, hour, minute, second, m[7] ?? offset);
+}
+
+// Datum v názvu souboru, jak ho dávají telefony a aplikace. Budoucí data a data před rokem 1990 se zahodí.
+export function NameDate(name: string, now = Date.now()): Taken | null {
+  const base = name.replace(/\.[^.]+$/, "");
+  const Valid = (ms: number | null) => (ms !== null && ms > MIN_DATE && ms < now + 86_400_000 ? ms : null);
+  // 20210815_183012, PXL_20210815_183012345, 2021-08-15 18.30.12, 2021-08-15-18-30-12, 2021-08-15 at 18.30.12
+  const full = /(?<!\d)((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?:[ _T.-]{1,3}|[ _]at[ _])(\d{2})[-_.:h]?(\d{2})[-_.:m]?(\d{2})(?:\d{3})?(?!\d)/i.exec(base);
+  if (full) {
+    const [year, month, day, hour, minute, second] = full.slice(1, 7).map(Number);
+    const ms = Valid(WallToMs(year, month, day, hour, minute, second));
+    if (ms !== null) return { at: ms, dayOnly: false };
+  }
+  // IMG-20210815-WA0001, 2021-08-15 (stejný oddělovač mezi rokem, měsícem i dnem)
+  const date = /(?<!\d)((?:19|20)\d{2})([-_.]?)(\d{2})\2(\d{2})(?!\d)/.exec(base);
+  if (date) {
+    const ms = Valid(WallToMs(Number(date[1]), Number(date[3]), Number(date[4]), 12, 0, 0));
+    if (ms !== null) return { at: ms, dayOnly: true };
+  }
+  // FB_IMG_1629045012345, received_1629045012345 (unixový čas v ms)
+  const stamp = /(?<!\d)(1[2-9]\d{11})(?!\d)/.exec(base);
+  if (stamp) {
+    const ms = Valid(Number(stamp[1]));
+    if (ms !== null) return { at: ms, dayOnly: false };
+  }
+  return null;
 }
 
 // Minimální čtečka EXIFu: IFD0 → Exif IFD → DateTimeOriginal (0x9003), OffsetTimeOriginal (0x9011).
@@ -106,16 +157,88 @@ function VideoDate(abs: string) {
       clearTimeout(timer);
       const ms = Date.parse(out.trim());
       // 1970/1904 = kamera čas nevyplnila
-      resolve(Number.isFinite(ms) && ms > Date.UTC(1990, 0, 1) ? ms : null);
+      resolve(Number.isFinite(ms) && ms > MIN_DATE ? ms : null);
     });
   });
 }
 
-// Datum pořízení v ms, nebo null (jiný typ souboru, údaj chybí).
-export async function TakenAt(abs: string): Promise<number | null> {
-  const ext = ExtensionOf(path.basename(abs));
-  if (VIDEO.has(ext)) return VideoDate(abs);
-  if (!JPEG.has(ext)) return null;
+// ---- exiftool: jeden proces běží na pozadí (-stay_open), dotazy jdou po řadě -------------------
+type Tool = ChildProcessByStdio<Writable, Readable, null>;
+let tool: Tool | null = null;
+let toolMissing = false;
+let toolOut = "";
+let toolWaiting: ((text: string | null) => void) | null = null;
+let toolChain: Promise<unknown> = Promise.resolve();
+
+function ToolDone(text: string | null) {
+  const waiting = toolWaiting;
+  toolWaiting = null;
+  toolOut = "";
+  waiting?.(text);
+}
+
+function StartTool() {
+  const child = spawn(EXIFTOOL, ["-stay_open", "True", "-@", "-"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    toolOut += chunk;
+    const end = toolOut.indexOf("{ready}");
+    if (end >= 0) ToolDone(toolOut.slice(0, end));
+  });
+  child.stdin.on("error", () => {});
+  child.on("error", () => {
+    toolMissing = true;
+    ToolDone(null);
+  });
+  child.on("close", () => {
+    tool = null;
+    ToolDone(null);
+  });
+  // běžící exiftool nesmí držet proces naživu (skript FixDates musí skončit)
+  child.unref();
+  for (const stream of [child.stdin, child.stdout] as unknown as { unref?: () => void }[]) stream.unref?.();
+  return child;
+}
+
+function ExifTool(abs: string): Promise<Record<string, unknown> | null> {
+  const job = toolChain.then(
+    () =>
+      new Promise<Record<string, unknown> | null>((resolve) => {
+        if (toolMissing || abs.includes("\n")) return resolve(null);
+        const child = (tool ??= StartTool());
+        const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+        toolWaiting = (text) => {
+          clearTimeout(timer);
+          try {
+            resolve(text ? (JSON.parse(text)[0] ?? null) : null);
+          } catch {
+            resolve(null);
+          }
+        };
+        child.stdin.write(["-j", "-fast2", "-DateTimeOriginal", "-OffsetTimeOriginal", "-CreateDate", "-DateCreated", abs, "-execute", ""].join("\n"));
+      }),
+  );
+  toolChain = job;
+  return job;
+}
+
+async function ExifToolDate(abs: string): Promise<number | null> {
+  const tags = await ExifTool(abs);
+  if (!tags) return null;
+  const offset = typeof tags.OffsetTimeOriginal === "string" ? tags.OffsetTimeOriginal : undefined;
+  for (const key of ["DateTimeOriginal", "CreateDate", "DateCreated"]) {
+    const value = tags[key];
+    const ms = typeof value === "string" ? ExifToMs(value, key === "DateTimeOriginal" ? offset : undefined) : null;
+    if (ms !== null && ms > MIN_DATE) return ms;
+  }
+  return null;
+}
+
+export function CloseExifTool() {
+  tool?.stdin.end("-stay_open\nFalse\n");
+}
+
+async function JpegDate(abs: string) {
   const handle = await fs.open(abs, "r").catch(() => null);
   if (!handle) return null;
   try {
@@ -126,3 +249,17 @@ export async function TakenAt(abs: string): Promise<number | null> {
     await handle.close();
   }
 }
+
+// Datum pořízení z metadat, záložně z názvu souboru. Null = jiný typ souboru nebo údaj nikde není.
+export async function TakenInfo(abs: string): Promise<Taken | null> {
+  const name = path.basename(abs);
+  const ext = ExtensionOf(name);
+  let at: number | null = null;
+  if (VIDEO.has(ext)) at = await VideoDate(abs);
+  else if (JPEG.has(ext)) at = (await JpegDate(abs)) ?? (await ExifToolDate(abs));
+  else if (OTHER.has(ext)) at = await ExifToolDate(abs);
+  else return null;
+  return at !== null ? { at, dayOnly: false } : NameDate(name);
+}
+
+export const TakenAt = async (abs: string) => (await TakenInfo(abs))?.at ?? null;

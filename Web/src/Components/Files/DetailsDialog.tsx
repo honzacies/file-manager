@@ -3,7 +3,7 @@
 import { Button, Skeleton } from "@heroui/react";
 import { type ReactNode, useEffect, useState } from "react";
 import { ApiFetch, ErrorText, Query } from "@/lib/api";
-import { FormatBytes, FormatDate } from "@/lib/format";
+import { FormatBytes, FormatDate, FormatDateShort } from "@/lib/format";
 import { AppDialog } from "../AppDialog";
 import { FileIcon } from "../FileIcon";
 import { type Person, PersonLabel } from "../UserAvatar";
@@ -18,6 +18,7 @@ interface Details {
   modified: number;
   created: number;
   taken: number | null;
+  takenDayOnly?: boolean;
   owner: Person | null;
   sharedWith: { username: string; canWrite: boolean }[];
   links: number;
@@ -97,7 +98,7 @@ export function DetailsDialog({
               <PersonLabel person={details.owner} />
             </Row>
           )}
-          {details.taken !== null && <Row label={t("Taken", "Pořízeno")}>{FormatDate(details.taken)}</Row>}
+          {details.taken !== null && <Row label={t("Taken", "Pořízeno")}>{details.takenDayOnly ? FormatDateShort(details.taken) : FormatDate(details.taken)}</Row>}
           <Row label={t("Modified", "Změněno")}>{FormatDate(details.modified)}</Row>
           <Row label={t("Added", "Přidáno")}>{FormatDate(details.created)}</Row>
           {(details.sharedWith.length > 0 || details.links > 0) && (
