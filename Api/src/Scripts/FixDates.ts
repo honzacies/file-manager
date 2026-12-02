@@ -19,29 +19,55 @@ let fixed = 0;
 let same = 0;
 let missing = 0;
 let fromName = 0;
+let failed = 0;
 
-for (const entry of await fs.readdir(root, { withFileTypes: true, recursive: true })) {
-  if (!entry.isFile() || entry.name.startsWith(UPLOAD_PREFIX) || !HasTakenDate(entry.name)) continue;
-  const abs = path.join(entry.parentPath, entry.name);
-  if (path.relative(root, abs).split(path.sep).includes(TRASH_DIR)) continue;
-  const info = await TakenInfo(abs);
-  if (info === null) {
-    missing++;
-    if (verbose) console.log(`\x1b[2m?  ${path.relative(root, abs)}\x1b[0m`);
-    continue;
+const Fail = (rel: string, error: unknown) => {
+  failed++;
+  console.log(`\x1b[31m!  ${rel}: ${(error as NodeJS.ErrnoException).code ?? error}\x1b[0m`);
+};
+
+// Projde složky sám: nečitelná složka (cizí oprávnění) se jen vypíše a přeskočí, nezastaví celý běh.
+async function* Walk(dir: string): AsyncGenerator<string> {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    Fail(path.relative(root, dir) + path.sep, error);
+    return;
   }
-  const taken = info.at;
-  const stat = await fs.stat(abs);
-  // na vteřinu přesně stačí (EXIF víc nemá); u data jen ze jména stačí stejný den
-  if (Math.abs(stat.mtimeMs - taken) < 1000 || (info.dayOnly && Math.abs(stat.mtimeMs - taken) < 12 * 3600_000)) {
-    same++;
-    continue;
+  for (const entry of entries) {
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!path.relative(root, abs).split(path.sep).includes(TRASH_DIR)) yield* Walk(abs);
+    } else if (entry.isFile() && !entry.name.startsWith(UPLOAD_PREFIX) && HasTakenDate(entry.name)) yield abs;
   }
-  if (info.dayOnly) fromName++;
-  console.log(`${info.dayOnly ? new Date(taken).toISOString().slice(0, 10).padEnd(24) : new Date(taken).toISOString()}  ${path.relative(root, abs)}`);
-  if (!dry) await fs.utimes(abs, stat.atime, new Date(taken));
-  fixed++;
+}
+
+for await (const abs of Walk(root)) {
+  const rel = path.relative(root, abs);
+  if (rel.split(path.sep).includes(TRASH_DIR)) continue;
+  try {
+    const info = await TakenInfo(abs);
+    if (info === null) {
+      missing++;
+      if (verbose) console.log(`\x1b[2m?  ${rel}\x1b[0m`);
+      continue;
+    }
+    const taken = info.at;
+    const stat = await fs.stat(abs);
+    // na vteřinu přesně stačí (EXIF víc nemá); u data jen ze jména stačí stejný den
+    if (Math.abs(stat.mtimeMs - taken) < 1000 || (info.dayOnly && Math.abs(stat.mtimeMs - taken) < 12 * 3600_000)) {
+      same++;
+      continue;
+    }
+    if (!dry) await fs.utimes(abs, stat.atime, new Date(taken));
+    if (info.dayOnly) fromName++;
+    console.log(`${info.dayOnly ? new Date(taken).toISOString().slice(0, 10).padEnd(24) : new Date(taken).toISOString()}  ${rel}`);
+    fixed++;
+  } catch (error) {
+    Fail(rel, error);
+  }
 }
 
 CloseExifTool();
-console.log(`\n${dry ? "Would fix" : "Fixed"}: ${fixed} (only day from file name: ${fromName}), already correct: ${same}, no date found: ${missing}`);
+console.log(`\n${dry ? "Would fix" : "Fixed"}: ${fixed} (only day from file name: ${fromName}), already correct: ${same}, no date found: ${missing}, skipped (error): ${failed}`);
